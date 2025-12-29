@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Encroachment Dashboard</title>
+
+<!-- Leaflet -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<!-- Chart.js -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+  display: flex;
+  height: 100vh;
+}
+#map { flex: 2; }
+#panel {
+  flex: 1;
+  padding: 10px;
+  background: #f5f5f5;
+}
+h3 { text-align: center; margin-top: 0; }
+select {
+  width: 100%;
+  padding: 5px;
+  margin-bottom: 10px;
+}
+.legend {
+  background: white;
+  padding: 8px;
+  font-size: 12px;
+}
+.legend i {
+  width: 12px;
+  height: 12px;
+  display: inline-block;
+  margin-right: 6px;
+}
+</style>
+</head>
+
+<body>
+
+<div id="map"></div>
+
+<div id="panel">
+  <h3>Zone-wise Coverage</h3>
+  <label><b>Filter Zone</b></label>
+  <select id="zoneFilter">
+    <option value="ALL">All</option>
+  </select>
+  <canvas id="barChart"></canvas>
+</div>
+
+<script>
+/* ================= MAP ================= */
+const map = L.map('map').setView([22.57, 88.36], 11);
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  attribution: '&copy; OpenStreetMap'
+}).addTo(map);
+
+let geoLayer;
+const zoneLayers = {};
+
+/* ================= LEGEND ================= */
+const legend = L.control({ position: 'bottomright' });
+legend.onAdd = function () {
+  const div = L.DomUtil.create('div', 'legend');
+  div.innerHTML = `
+    <b>Encroachment</b><br>
+    <i style="background:#800026"></i> > 50,000<br>
+    <i style="background:#BD0026"></i> 20k – 50k<br>
+    <i style="background:#E31A1C"></i> 5k – 20k<br>
+    <i style="background:#FC4E2A"></i> < 5k
+  `;
+  return div;
+};
+legend.addTo(map);
+
+/* ================= CHART ================= */
+const ctx = document.getElementById('barChart').getContext('2d');
+
+const chart = new Chart(ctx, {
+  type: 'bar',
+  data: {
+    labels: [],
+    datasets: [
+      { label: 'Encroach', backgroundColor: '#d73027', data: [] },
+      { label: 'Non-Encroach', backgroundColor: '#1a9850', data: [] }
+    ]
+  },
+  options: {
+    responsive: true,
+    interaction: { mode: 'index' },
+    scales: {
+      x: { stacked: true },
+      y: { stacked: true, beginAtZero: true }
+    },
+    onClick: barClicked
+  }
+});
+
+/* ================= UPDATE CHART ================= */
+function updateChart() {
+  const totals = {};
+  const selected = document.getElementById('zoneFilter').value;
+
+  geoLayer.eachLayer(l => {
+    const p = l.feature.properties;
+    const z = p.layer;
+
+    const visible =
+      map.getBounds().intersects(l.getBounds()) &&
+      (selected === 'ALL' || z === selected);
+
+    if (visible) {
+      if (!totals[z]) totals[z] = { enc: 0, non: 0 };
+      totals[z].enc += Number(p.encroach);
+      totals[z].non += Number(p.non_encroa);
+      l.setStyle({ opacity: 1, fillOpacity: 0.7 });
+    } else {
+      l.setStyle({ opacity: 0.15, fillOpacity: 0.15 });
+    }
+  });
+
+  chart.data.labels = Object.keys(totals);
+  chart.data.datasets[0].data = Object.values(totals).map(v => v.enc);
+  chart.data.datasets[1].data = Object.values(totals).map(v => v.non);
+  chart.update();
+}
+
+/* ================= ZOOM TO ZONE ================= */
+function zoomToZone(zone) {
+  if (zone === 'ALL') {
+    map.fitBounds(geoLayer.getBounds());
+    return;
+  }
+  const layers = zoneLayers[zone];
+  if (!layers) return;
+  const group = L.featureGroup(layers);
+  map.fitBounds(group.getBounds());
+}
+
+/* ================= BAR → MAP ================= */
+function barClicked(evt, elements) {
+  if (!elements.length) return;
+  const zone = chart.data.labels[elements[0].index];
+  zoomToZone(zone);
+}
+
+/* ================= MAP → BAR ================= */
+function highlightBar(zone) {
+  const idx = chart.data.labels.indexOf(zone);
+  if (idx === -1) return;
+  chart.setActiveElements([
+    { datasetIndex: 0, index: idx },
+    { datasetIndex: 1, index: idx }
+  ]);
+  chart.update();
+}
+
+/* ================= LOAD GEOJSON ================= */
+fetch('SD.geojson')
+  .then(r => r.json())
+  .then(data => {
+    geoLayer = L.geoJSON(data, {
+      style: f => ({
+        color: '#444',
+        weight: 1,
+        fillOpacity: 0.7,
+        fillColor:
+          f.properties.encroach > 50000 ? '#800026' :
+          f.properties.encroach > 20000 ? '#BD0026' :
+          f.properties.encroach > 5000  ? '#E31A1C' :
+                                          '#FC4E2A'
+      }),
+      onEachFeature: (f, layer) => {
+        const z = f.properties.layer;
+        if (!zoneLayers[z]) zoneLayers[z] = [];
+        zoneLayers[z].push(layer);
+
+        layer.bindPopup(
+          `<b>${z}</b><br>
+           Encroach: ${f.properties.encroach}<br>
+           Non-Encroach: ${f.properties.non_encroa}<br>
+           Area: ${f.properties.area}`
+        );
+
+        layer.on('click', () => highlightBar(z));
+      }
+    }).addTo(map);
+
+    map.fitBounds(geoLayer.getBounds());
+
+    const sel = document.getElementById('zoneFilter');
+    Object.keys(zoneLayers).sort().forEach(z => {
+      const o = document.createElement('option');
+      o.value = z;
+      o.textContent = z;
+      sel.appendChild(o);
+    });
+
+    sel.addEventListener('change', () => {
+      zoomToZone(sel.value);
+      updateChart();
+    });
+
+    updateChart();
+  });
+
+map.on('moveend', updateChart);
+</script>
+
+</body>
+</html>
